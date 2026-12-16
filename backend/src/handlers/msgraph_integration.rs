@@ -39,6 +39,10 @@ pub fn config(cfg: &mut web::ServiceConfig) {
             .route("/test", web::post().to(test_connection))
             .route("/sync", web::post().to(sync_data))
             .route(
+                "/groups",
+                web::get().to(super::msgraph_role_mappings::get_synced_group_names),
+            )
+            .route(
                 "/role-mappings",
                 web::get().to(super::msgraph_role_mappings::get_role_mappings),
             )

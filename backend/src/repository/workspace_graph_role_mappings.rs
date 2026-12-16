@@ -26,3 +26,27 @@ pub fn set_role_mappings(conn: &mut DbConnection, role_mappings: &Value) -> Quer
         .execute(conn)?;
     Ok(())
 }
+
+/// Names of the workspace's live Microsoft Graph groups, for the mapping picker.
+pub fn synced_group_names(conn: &mut DbConnection) -> QueryResult<Vec<String>> {
+    use crate::schema::groups;
+    groups::table
+        .filter(groups::external_source.eq("microsoft"))
+        .filter(groups::sync_enabled.eq(true))
+        .select(groups::name)
+        .order(groups::name.asc())
+        .load(conn)
+}
+
+/// The Entra object IDs of the live Microsoft Graph groups with this exact
+/// name. One ID is a valid mapping; zero or several are refused by the caller.
+pub fn synced_group_ids_named(conn: &mut DbConnection, name: &str) -> QueryResult<Vec<String>> {
+    use crate::schema::groups;
+    let ids: Vec<Option<String>> = groups::table
+        .filter(groups::external_source.eq("microsoft"))
+        .filter(groups::sync_enabled.eq(true))
+        .filter(groups::name.eq(name))
+        .select(groups::external_id)
+        .load(conn)?;
+    Ok(ids.into_iter().flatten().collect())
+}

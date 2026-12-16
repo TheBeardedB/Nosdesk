@@ -2,6 +2,8 @@
 import Button from '@/components/common/Button.vue'
 import BaseDropdown from '@/components/common/BaseDropdown.vue';
 import FormInput from '@/components/common/FormInput.vue';
+import SearchableDropdown from '@/components/common/SearchableDropdown.vue';
+import StatusPill from '@/components/common/StatusPill.vue';
 import IconButton from '@/components/common/IconButton.vue';
 import SectionCard from '@/components/common/SectionCard.vue';
 import { formatDateTime } from '@nosdesk/core/utils/dateUtils';
@@ -50,8 +52,9 @@ const lastSyncDetails = ref<LastSyncDetails | null>(null);
 const isLoadingLastSync = ref(false);
 
 // Group -> role mappings (stored by the backend, applied after each groups sync)
-type GraphRoleRule = { group_id: string; group_name: string; role: 'member' | 'agent' | 'admin' };
+type GraphRoleRule = { group_name: string; label: string; role: 'member' | 'agent' | 'admin' };
 const roleRules = ref<GraphRoleRule[]>([]);
+const roleGroupOptions = ref<{ value: string; label: string }[]>([]);
 const isSavingRoles = ref(false);
 const roleMessage = ref<string | null>(null);
 const roleError = ref<string | null>(null);
@@ -60,6 +63,7 @@ const roleOptions = [
   { value: 'agent', label: t('admin-ldap-role-agent') },
   { value: 'admin', label: t('admin-ldap-role-admin') },
 ];
+const roleLabelFor = (role: GraphRoleRule['role']) => t(`admin-ldap-role-${role}`);
 
 // Configuration validation state
 const configValidation = ref<ConfigValidation | null>(null);
@@ -403,7 +407,7 @@ const fetchLastSyncDetails = async () => {
 };
 
 function addRoleRule() {
-  roleRules.value = [...roleRules.value, { group_id: '', group_name: '', role: 'agent' }];
+  roleRules.value = [...roleRules.value, { group_name: '', label: '', role: 'agent' }];
 }
 
 function removeRoleRule(idx: number) {
@@ -416,8 +420,12 @@ function setRoleRule(idx: number, patch: Partial<GraphRoleRule>) {
 
 async function fetchRoleMappings() {
   try {
-    const response = await apiClient.get("/integrations/graph/role-mappings");
-    roleRules.value = response.data.role_mappings ?? [];
+    const [mappings, groups] = await Promise.all([
+      apiClient.get("/integrations/graph/role-mappings"),
+      apiClient.get("/integrations/graph/groups"),
+    ]);
+    roleRules.value = mappings.data.role_mappings ?? [];
+    roleGroupOptions.value = (groups.data.groups ?? []).map((name: string) => ({ value: name, label: name }));
   } catch (error) {
     roleError.value = extractErrorMessage(error, t("admin-msgraph-roles-load-failed"));
   }
@@ -718,18 +726,22 @@ onMounted(async () => {
 
             <div v-for="(rule, idx) in roleRules" :key="idx" class="flex flex-wrap sm:flex-nowrap items-end gap-2">
               <div class="flex-1 min-w-[12rem]">
-                <FormInput
-                  :model-value="rule.group_id"
-                  :label="idx === 0 ? $t('admin-msgraph-roles-group-id') : ''"
-                  placeholder="00000000-0000-0000-0000-000000000000"
-                  @update:model-value="(v: string) => setRoleRule(idx, { group_id: v })"
+                <SearchableDropdown
+                  :model-value="rule.group_name"
+                  :options="roleGroupOptions"
+                  :label="idx === 0 ? $t('admin-msgraph-roles-group') : ''"
+                  :placeholder="$t('admin-msgraph-roles-group-placeholder')"
+                  :empty-message="$t('admin-msgraph-roles-no-groups')"
+                  size="sm"
+                  @update:model-value="(v: string | string[]) => setRoleRule(idx, { group_name: Array.isArray(v) ? v[0] : v })"
                 />
               </div>
               <div class="flex-1 min-w-[10rem]">
                 <FormInput
-                  :model-value="rule.group_name"
-                  :label="idx === 0 ? $t('admin-msgraph-roles-group-name') : ''"
-                  @update:model-value="(v: string) => setRoleRule(idx, { group_name: v })"
+                  :model-value="rule.label"
+                  :label="idx === 0 ? $t('admin-msgraph-roles-label') : ''"
+                  :placeholder="rule.group_name"
+                  @update:model-value="(v: string) => setRoleRule(idx, { label: v })"
                 />
               </div>
               <div class="w-full sm:w-40">
@@ -741,6 +753,12 @@ onMounted(async () => {
                   @update:model-value="(v: string | string[]) => setRoleRule(idx, { role: (Array.isArray(v) ? v[0] : v) as GraphRoleRule['role'] })"
                 />
               </div>
+              <StatusPill
+                v-if="rule.role"
+                :label="roleLabelFor(rule.role)"
+                :tone="rule.role === 'admin' ? 'caution' : rule.role === 'agent' ? 'info' : 'neutral'"
+                size="xs"
+              />
               <IconButton
                 variant="ghost-danger"
                 size="sm"
