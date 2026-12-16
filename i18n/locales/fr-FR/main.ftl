@@ -1570,6 +1570,8 @@ admin-nav-plugins-title = Plugins
 admin-nav-plugins-description = Gérez les plugins installés et les intégrations
 admin-nav-ldap-title = LDAP / Active Directory
 admin-nav-ldap-description = Synchroniser les utilisateurs et les groupes depuis un serveur LDAP ou Active Directory
+admin-nav-msgraph-title = Entra ID / Microsoft Graph
+admin-nav-msgraph-description = Synchroniser les utilisateurs, les groupes et les appareils depuis Microsoft Entra ID, et définir les rôles à partir des groupes
 admin-nav-data-import-title = Import de données
 # MT: pending native review (fr-FR)
 admin-nav-data-import-description = Importez depuis des feuilles de calcul, des exports de documentation ou un autre Nosdesk, et synchronisez avec un annuaire

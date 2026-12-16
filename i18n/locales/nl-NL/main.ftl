@@ -1566,6 +1566,8 @@ admin-nav-plugins-title = Plug-ins
 admin-nav-plugins-description = Beheer geïnstalleerde plug-ins en integraties
 admin-nav-ldap-title = LDAP / Active Directory
 admin-nav-ldap-description = Synchroniseer gebruikers en groepen vanuit een LDAP- of Active Directory-server
+admin-nav-msgraph-title = Entra ID / Microsoft Graph
+admin-nav-msgraph-description = Synchroniseer gebruikers, groepen en apparaten vanuit Microsoft Entra ID en stel rollen in op basis van groepen
 admin-nav-data-import-title = Gegevensimport
 # MT: pending native review (nl-NL)
 admin-nav-data-import-description = Importeer uit spreadsheets, documentatie-exports of een andere Nosdesk, en synchroniseer met een directory

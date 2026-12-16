@@ -10,7 +10,6 @@ import { formatDateTime } from '@nosdesk/core/utils/dateUtils';
 import { ref, computed, onMounted, onUnmounted } from "vue";
 import { useFluent } from 'fluent-vue';
 import apiClient from "@nosdesk/core/apiClient";
-import BackButton from "@/components/common/BackButton.vue";
 import Modal from "@/components/Modal.vue";
 import AlertMessage from "@/components/common/AlertMessage.vue";
 import Checkbox from "@/components/common/Checkbox.vue";
@@ -462,11 +461,7 @@ onMounted(async () => {
       <!-- Header -->
       <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-2">
         <div>
-          <BackButton
-            fallbackRoute="/admin/data-import"
-            :label="$t('admin-msgraph-back')"
-          />
-          <h1 class="text-xl sm:text-2xl font-bold text-primary mt-2">{{ $t('admin-msgraph-title') }}</h1>
+          <h1 class="text-xl sm:text-2xl font-bold text-primary">{{ $t('admin-msgraph-title') }}</h1>
           <p class="text-secondary text-sm sm:text-base mt-1">{{ $t('admin-msgraph-subtitle') }}</p>
         </div>
 
