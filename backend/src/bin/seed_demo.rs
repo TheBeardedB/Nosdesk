@@ -357,6 +357,9 @@ fn seed(
             .ok_or_else(|| SeedError::Data(format!("unknown user key `{key}`")))
     };
 
+    // --- Microsoft Graph groups and role mappings ---------------------------
+    seed_graph_groups(conn, &user_map)?;
+
     // --- Projects & cycles -------------------------------------------------
     let mut project_map: HashMap<String, i32> = HashMap::new();
     // cycle key -> cycle_id
@@ -788,6 +791,69 @@ fn seed_history(
 
 /// Cheap deterministic hash (splitmix-ish) for reproducible pseudo-random
 /// spread without a dependency on rand (keeps seeds reproducible).
+/// Synced Microsoft Graph groups for the demo: Entra object ID, name, member
+/// keys from demo.json, and the role a mapping grants (none for plain groups).
+/// Fixed IDs keep reseeding stable.
+const GRAPH_DEMO_GROUPS: &[(&str, &str, &[&str], Option<&str>)] = &[
+    (
+        "00000000-0000-4000-8000-0000000000a1",
+        "Helpdesk Admins",
+        &["priya"],
+        Some("admin"),
+    ),
+    (
+        "00000000-0000-4000-8000-0000000000a2",
+        "Helpdesk Agents",
+        &["marcus", "elena", "tom"],
+        Some("agent"),
+    ),
+    (
+        "00000000-0000-4000-8000-0000000000a3",
+        "Finance Security",
+        &["hannah", "raj"],
+        None,
+    ),
+];
+
+/// Writes the demo Graph groups as synced `microsoft` groups, adds their
+/// members, and maps the helpdesk groups to roles. The mapping applies on the
+/// next Graph sync.
+fn seed_graph_groups(
+    conn: &mut DbConnection,
+    user_map: &HashMap<String, (Uuid, bool)>,
+) -> QueryResult<()> {
+    let mut mappings = Vec::new();
+    for (entra_id, name, members, role) in GRAPH_DEMO_GROUPS {
+        let (group, _) = repository::groups::upsert_external_group(
+            conn,
+            entra_id,
+            "microsoft",
+            name,
+            None,
+            Some("security"),
+            false,
+            true,
+        )?;
+        for key in *members {
+            if let Some((uuid, _)) = user_map.get(*key) {
+                repository::groups::add_user_to_group(conn, *uuid, group.id, None)?;
+            }
+        }
+        if let Some(role) = role {
+            mappings.push(json!({
+                "group_id": entra_id,
+                "group_name": name,
+                "label": name,
+                "role": role,
+            }));
+        }
+    }
+    repository::workspace_graph_role_mappings::set_role_mappings(
+        conn,
+        &serde_json::Value::Array(mappings),
+    )
+}
+
 fn hash(mut x: u64) -> u64 {
     x = x.wrapping_add(0x9E3779B97F4A7C15);
     x = (x ^ (x >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
