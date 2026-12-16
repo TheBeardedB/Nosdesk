@@ -51,6 +51,10 @@ pub fn config(cfg: &mut web::ServiceConfig) {
                 web::put().to(super::msgraph_role_mappings::set_role_mappings),
             )
             .route(
+                "/role-mappings/preview",
+                web::get().to(super::msgraph_role_mappings::preview_role_mappings),
+            )
+            .route(
                 "/progress/{session_id}",
                 web::get().to(get_sync_progress_endpoint),
             )

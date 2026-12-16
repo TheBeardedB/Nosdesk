@@ -1127,6 +1127,7 @@ async fn msgraph_integration_config_routes_registered() {
             ("GET", "/integrations/graph/groups"),
             ("GET", "/integrations/graph/role-mappings"),
             ("PUT", "/integrations/graph/role-mappings"),
+            ("GET", "/integrations/graph/role-mappings/preview"),
         ],
     )
     .await;

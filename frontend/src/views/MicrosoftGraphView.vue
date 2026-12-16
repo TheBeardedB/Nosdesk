@@ -1,10 +1,5 @@
 <script setup lang="ts">
 import Button from '@/components/common/Button.vue'
-import BaseDropdown from '@/components/common/BaseDropdown.vue';
-import FormInput from '@/components/common/FormInput.vue';
-import SearchableDropdown from '@/components/common/SearchableDropdown.vue';
-import StatusPill from '@/components/common/StatusPill.vue';
-import IconButton from '@/components/common/IconButton.vue';
 import SectionCard from '@/components/common/SectionCard.vue';
 import { formatDateTime } from '@nosdesk/core/utils/dateUtils';
 import { ref, computed, onMounted, onUnmounted } from "vue";
@@ -14,6 +9,12 @@ import Modal from "@/components/Modal.vue";
 import AlertMessage from "@/components/common/AlertMessage.vue";
 import Checkbox from "@/components/common/Checkbox.vue";
 import Icon from "@/components/common/Icon.vue";
+import GraphRoleCards, {
+  type GraphRole,
+  type GraphRolePreview,
+  type GraphRoleRule,
+} from "@/components/admin/GraphRoleCards.vue";
+import { useAuthStore } from "@/stores/auth";
 import Spinner from "@/components/common/Spinner.vue";
 import type {
   ConfigValidation,
@@ -25,6 +26,7 @@ import { extractErrorMessage } from "@/utils/errors";
 
 const fluent = useFluent();
 const t = (key: string, args?: Record<string, string | number>) => fluent.$t(key, args);
+const authStore = useAuthStore();
 
 // Connection state
 const connectionStatus = ref<
@@ -51,18 +53,13 @@ const lastSyncDetails = ref<LastSyncDetails | null>(null);
 const isLoadingLastSync = ref(false);
 
 // Group -> role mappings (stored by the backend, applied after each groups sync)
-type GraphRoleRule = { group_name: string; label: string; role: 'member' | 'agent' | 'admin' };
 const roleRules = ref<GraphRoleRule[]>([]);
-const roleGroupOptions = ref<{ value: string; label: string }[]>([]);
-const isSavingRoles = ref(false);
-const roleMessage = ref<string | null>(null);
+const roleGroupNames = ref<string[]>([]);
+const rolePreview = ref<GraphRolePreview | null>(null);
+const roleSaveState = ref<'idle' | 'saving' | 'saved'>('idle');
 const roleError = ref<string | null>(null);
-const roleOptions = [
-  { value: 'member', label: t('admin-ldap-role-member') },
-  { value: 'agent', label: t('admin-ldap-role-agent') },
-  { value: 'admin', label: t('admin-ldap-role-admin') },
-];
-const roleLabelFor = (role: GraphRoleRule['role']) => t(`admin-ldap-role-${role}`);
+// Only an owner may map a group to Admin; the server enforces it too.
+const canGrantAdmin = computed(() => authStore.isOwner);
 
 // Configuration validation state
 const configValidation = ref<ConfigValidation | null>(null);
@@ -256,6 +253,11 @@ const startSyncWithMode = async (useDelta: boolean) => {
 // Cleanup on component unmount
 onUnmounted(() => {
   stopProgressPolling();
+  // Leaving the page mid-debounce must not drop the last edit.
+  if (roleSaveTimer) {
+    clearTimeout(roleSaveTimer);
+    void flushRoleSave();
+  }
 });
 
 // Format sync type for display
@@ -405,16 +407,40 @@ const fetchLastSyncDetails = async () => {
   }
 };
 
-function addRoleRule() {
-  roleRules.value = [...roleRules.value, { group_name: '', label: '', role: 'agent' }];
+// Group roles save themselves: every add or remove schedules one save, and edits
+// made while a save is in flight are folded into a single follow-up save.
+const ROLE_SAVE_DELAY_MS = 400;
+let roleSaveTimer: ReturnType<typeof setTimeout> | null = null;
+let roleSaveInFlight = false;
+let roleSaveQueued = false;
+
+function addRoleRule(role: GraphRole, groupName: string) {
+  // A group holds one role. The picker already refuses a mapped group; this keeps
+  // a stale or scripted call from adding a second rule.
+  if (roleRules.value.some((r) => r.group_name === groupName)) return;
+  roleRules.value = [...roleRules.value, { group_name: groupName, role }];
+  scheduleRoleSave();
 }
 
-function removeRoleRule(idx: number) {
-  roleRules.value = roleRules.value.filter((_, i) => i !== idx);
+function removeRoleRule(role: GraphRole, groupName: string) {
+  roleRules.value = roleRules.value.filter((r) => !(r.group_name === groupName && r.role === role));
+  scheduleRoleSave();
 }
 
-function setRoleRule(idx: number, patch: Partial<GraphRoleRule>) {
-  roleRules.value = roleRules.value.map((rule, i) => (i === idx ? { ...rule, ...patch } : rule));
+function scheduleRoleSave() {
+  roleError.value = null;
+  if (roleSaveTimer) clearTimeout(roleSaveTimer);
+  roleSaveTimer = setTimeout(flushRoleSave, ROLE_SAVE_DELAY_MS);
+}
+
+async function fetchRolePreview() {
+  try {
+    const response = await apiClient.get("/integrations/graph/role-mappings/preview");
+    rolePreview.value = response.data;
+  } catch {
+    // The preview is a convenience; a failure must not block editing.
+    rolePreview.value = null;
+  }
 }
 
 async function fetchRoleMappings() {
@@ -423,28 +449,46 @@ async function fetchRoleMappings() {
       apiClient.get("/integrations/graph/role-mappings"),
       apiClient.get("/integrations/graph/groups"),
     ]);
-    roleRules.value = mappings.data.role_mappings ?? [];
-    roleGroupOptions.value = (groups.data.groups ?? []).map((name: string) => ({ value: name, label: name }));
+    // A Member rule changes nothing (Member is what everyone else gets) and has no
+    // card. An earlier editor could save one; leaving it out means the next save
+    // clears it instead of leaving a group stuck as "already mapped".
+    roleRules.value = (mappings.data.role_mappings ?? []).filter(
+      (rule: GraphRoleRule) => rule.role !== 'member',
+    );
+    roleGroupNames.value = groups.data.groups ?? [];
   } catch (error) {
     roleError.value = extractErrorMessage(error, t("admin-msgraph-roles-load-failed"));
   }
+  await fetchRolePreview();
 }
 
-async function saveRoleMappings() {
-  isSavingRoles.value = true;
-  roleError.value = null;
-  roleMessage.value = null;
-  try {
-    const response = await apiClient.put("/integrations/graph/role-mappings", {
-      role_mappings: roleRules.value,
-    });
-    roleRules.value = response.data.role_mappings ?? [];
-    roleMessage.value = t("admin-msgraph-roles-saved");
-  } catch (error) {
-    roleError.value = extractErrorMessage(error, t("admin-msgraph-roles-save-failed"));
-  } finally {
-    isSavingRoles.value = false;
+async function flushRoleSave() {
+  roleSaveTimer = null;
+  if (roleSaveInFlight) {
+    roleSaveQueued = true;
+    return;
   }
+  roleSaveInFlight = true;
+  roleSaveState.value = 'saving';
+  try {
+    await apiClient.put("/integrations/graph/role-mappings", { role_mappings: roleRules.value });
+    roleSaveState.value = 'saved';
+  } catch (error) {
+    roleSaveState.value = 'idle';
+    roleError.value = extractErrorMessage(error, t("admin-msgraph-roles-save-failed"));
+    // The server refused the change, so show what is really saved.
+    roleSaveQueued = false;
+    roleSaveInFlight = false;
+    await fetchRoleMappings();
+    return;
+  }
+  roleSaveInFlight = false;
+  if (roleSaveQueued) {
+    roleSaveQueued = false;
+    await flushRoleSave();
+    return;
+  }
+  await fetchRolePreview();
 }
 
 onMounted(async () => {
@@ -716,62 +760,30 @@ onMounted(async () => {
         <SectionCard content-padding="p-4 sm:p-5">
           <template #title>{{ $t('admin-msgraph-roles-heading') }}</template>
           <div class="flex flex-col gap-4">
-            <p class="text-xs text-tertiary">{{ $t('admin-msgraph-roles-help') }}</p>
-            <p v-if="!roleRules.length" class="text-sm text-secondary">{{ $t('admin-msgraph-roles-empty') }}</p>
-
-            <div v-for="(rule, idx) in roleRules" :key="idx" class="flex flex-wrap sm:flex-nowrap items-end gap-2">
-              <div class="flex-1 min-w-[12rem]">
-                <SearchableDropdown
-                  :model-value="rule.group_name"
-                  :options="roleGroupOptions"
-                  :label="idx === 0 ? $t('admin-msgraph-roles-group') : ''"
-                  :placeholder="$t('admin-msgraph-roles-group-placeholder')"
-                  :empty-message="$t('admin-msgraph-roles-no-groups')"
-                  size="sm"
-                  @update:model-value="(v: string | string[]) => setRoleRule(idx, { group_name: Array.isArray(v) ? v[0] : v })"
-                />
-              </div>
-              <div class="flex-1 min-w-[10rem]">
-                <FormInput
-                  :model-value="rule.label"
-                  :label="idx === 0 ? $t('admin-msgraph-roles-label') : ''"
-                  :placeholder="rule.group_name"
-                  @update:model-value="(v: string) => setRoleRule(idx, { label: v })"
-                />
-              </div>
-              <div class="w-full sm:w-40">
-                <BaseDropdown
-                  :model-value="rule.role"
-                  :options="roleOptions"
-                  :label="idx === 0 ? $t('admin-msgraph-roles-role') : ''"
-                  size="sm"
-                  @update:model-value="(v: string | string[]) => setRoleRule(idx, { role: (Array.isArray(v) ? v[0] : v) as GraphRoleRule['role'] })"
-                />
-              </div>
-              <StatusPill
-                v-if="rule.role"
-                :label="roleLabelFor(rule.role)"
-                :tone="rule.role === 'admin' ? 'caution' : rule.role === 'agent' ? 'info' : 'neutral'"
-                size="xs"
-              />
-              <IconButton
-                variant="ghost-danger"
-                size="sm"
-                icon="trash"
-                :label="$t('admin-msgraph-roles-remove')"
-                @click="removeRoleRule(idx)"
-              />
+            <div class="flex flex-wrap items-start justify-between gap-2">
+              <p class="text-xs text-tertiary">{{ $t('admin-msgraph-roles-help') }}</p>
+              <span
+                class="flex items-center gap-1.5 text-xs text-tertiary"
+                role="status"
+                aria-live="polite"
+                data-testid="role-save-status"
+              >
+                <Spinner v-if="roleSaveState === 'saving'" size="xs" />
+                <Icon v-else-if="roleSaveState === 'saved'" name="check" size="xs" />
+                <template v-if="roleSaveState === 'saving'">{{ $t('admin-msgraph-roles-saving') }}</template>
+                <template v-else-if="roleSaveState === 'saved'">{{ $t('admin-msgraph-roles-saved') }}</template>
+              </span>
             </div>
 
-            <div class="flex flex-wrap items-center gap-2">
-              <Button variant="secondary" size="sm" icon="add" @click="addRoleRule">
-                {{ $t('admin-msgraph-roles-add') }}
-              </Button>
-              <Button size="sm" :disabled="isSavingRoles" @click="saveRoleMappings">
-                {{ $t('admin-msgraph-roles-save') }}
-              </Button>
-            </div>
-            <AlertMessage v-if="roleMessage" type="success" :message="roleMessage" />
+            <GraphRoleCards
+              :rules="roleRules"
+              :group-names="roleGroupNames"
+              :preview="rolePreview"
+              :can-grant-admin="canGrantAdmin"
+              @add="addRoleRule"
+              @remove="removeRoleRule"
+            />
+
             <AlertMessage v-if="roleError" type="error" :message="roleError" />
           </div>
         </SectionCard>

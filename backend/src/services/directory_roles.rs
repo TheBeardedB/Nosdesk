@@ -211,10 +211,140 @@ pub fn apply_role_mappings(
     Ok(stats)
 }
 
+/// How a mapping would move one user's role.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RoleChange {
+    Promoted,
+    Demoted,
+    Unchanged,
+}
+
+/// Compares a user's current role with the role the mapping would give them.
+/// A user with no membership is left alone, as in `apply_role_mappings`.
+fn classify_change(current: Option<&str>, target: WorkspaceRole) -> RoleChange {
+    let Some(current) = current else {
+        return RoleChange::Unchanged;
+    };
+    match WorkspaceRole::from_db(current).cmp(&target) {
+        std::cmp::Ordering::Less => RoleChange::Promoted,
+        std::cmp::Ordering::Greater => RoleChange::Demoted,
+        std::cmp::Ordering::Equal => RoleChange::Unchanged,
+    }
+}
+
+/// Governed users per role once the mapping is applied. Owners are not counted:
+/// the directory never changes them.
+#[derive(Debug, Default, Clone, serde::Serialize)]
+pub struct RoleCounts {
+    pub admin: usize,
+    pub agent: usize,
+    pub member: usize,
+}
+
+/// What the saved mapping would do if a sync ran now. Nothing is written.
+#[derive(Debug, Default, Clone, serde::Serialize)]
+pub struct RolePreviewStats {
+    /// Directory users evaluated.
+    pub evaluated: usize,
+    pub promoted: usize,
+    pub demoted: usize,
+    pub unchanged: usize,
+    /// Users skipped because they're an owner.
+    pub skipped_owner: usize,
+    /// Roles the evaluated, non-owner users would hold after the sync.
+    pub resulting: RoleCounts,
+    /// Directory users in each rule's group, keyed by the lowercased group key
+    /// (the rule's `group_id` for Microsoft Graph).
+    pub group_members: std::collections::HashMap<String, usize>,
+}
+
+/// Dry run of `apply_role_mappings`: the same users, groups and role logic, with
+/// no writes. `None` when no usable rule is set, so the mapping is off.
+/// `conn` MUST be pinned to the workspace.
+pub fn preview_role_mappings(
+    conn: &mut DbConnection,
+    source: DirectorySource,
+    rules: &Value,
+    workspace_id: i32,
+) -> diesel::QueryResult<Option<RolePreviewStats>> {
+    let Some(rules) = parse_rules(source, rules) else {
+        return Ok(None);
+    };
+
+    let mut stats = RolePreviewStats::default();
+    for rule in &rules {
+        stats.group_members.entry(rule.key.clone()).or_insert(0);
+    }
+    for user_uuid in user_auth_identities::directory_user_uuids(conn, workspace_id, source.tag())? {
+        stats.evaluated += 1;
+
+        let current = workspaces::get_membership_role(conn, workspace_id, user_uuid)?;
+        let group_keys: Vec<String> =
+            groups_repo::get_synced_groups_for_user(conn, &user_uuid, source.tag())?
+                .iter()
+                .filter_map(|g| source.group_key(g).map(str::to_string))
+                .collect();
+        let lower: Vec<String> = group_keys.iter().map(|k| k.to_lowercase()).collect();
+        for count in stats
+            .group_members
+            .iter_mut()
+            .filter(|(key, _)| lower.contains(key))
+            .map(|(_, count)| count)
+        {
+            *count += 1;
+        }
+
+        if current.as_deref() == Some("owner") {
+            stats.skipped_owner += 1;
+            continue;
+        }
+        let target = role_for(&rules, &group_keys);
+        match target {
+            WorkspaceRole::Admin => stats.resulting.admin += 1,
+            WorkspaceRole::Agent => stats.resulting.agent += 1,
+            _ => stats.resulting.member += 1,
+        }
+        match classify_change(current.as_deref(), target) {
+            RoleChange::Promoted => stats.promoted += 1,
+            RoleChange::Demoted => stats.demoted += 1,
+            RoleChange::Unchanged => stats.unchanged += 1,
+        }
+    }
+    Ok(Some(stats))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_higher_target_is_a_promotion_and_a_lower_one_a_demotion() {
+        assert_eq!(
+            classify_change(Some("member"), WorkspaceRole::Agent),
+            RoleChange::Promoted
+        );
+        assert_eq!(
+            classify_change(Some("agent"), WorkspaceRole::Admin),
+            RoleChange::Promoted
+        );
+        assert_eq!(
+            classify_change(Some("admin"), WorkspaceRole::Member),
+            RoleChange::Demoted
+        );
+        assert_eq!(
+            classify_change(Some("agent"), WorkspaceRole::Agent),
+            RoleChange::Unchanged
+        );
+    }
+
+    #[test]
+    fn a_user_without_a_membership_is_left_alone() {
+        assert_eq!(
+            classify_change(None, WorkspaceRole::Admin),
+            RoleChange::Unchanged
+        );
+    }
 
     fn rules(source: DirectorySource, v: Value) -> Vec<RoleRule> {
         parse_rules(source, &v).expect("configured")

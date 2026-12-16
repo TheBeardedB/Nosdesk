@@ -844,7 +844,6 @@ fn seed_graph_groups(
             mappings.push(json!({
                 "group_id": entra_id,
                 "group_name": name,
-                "label": name,
                 "role": role,
             }));
         }
