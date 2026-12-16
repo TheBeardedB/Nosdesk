@@ -837,6 +837,7 @@ fn seed_graph_groups(
         for key in *members {
             if let Some((uuid, _)) = user_map.get(*key) {
                 repository::groups::add_user_to_group(conn, *uuid, group.id, None)?;
+                link_demo_graph_identity(conn, *uuid, key)?;
             }
         }
         if let Some(role) = role {
@@ -852,6 +853,40 @@ fn seed_graph_groups(
         conn,
         &serde_json::Value::Array(mappings),
     )
+}
+
+/// Gives a demo person the Microsoft identity a Graph sync would have linked,
+/// so the role mapping governs them. Safe to repeat: a second call is a no-op.
+fn link_demo_graph_identity(
+    conn: &mut DbConnection,
+    user_uuid: Uuid,
+    key: &str,
+) -> QueryResult<()> {
+    use backend::schema::user_auth_identities as ids;
+    let external_id = format!("00000000-0000-4000-8000-{key:0>12}");
+    let exists = ids::table
+        .filter(ids::user_uuid.eq(user_uuid))
+        .filter(ids::provider_type.eq("microsoft"))
+        .select(ids::id)
+        .first::<i32>(conn)
+        .optional()?
+        .is_some();
+    if exists {
+        return Ok(());
+    }
+    repository::user_auth_identities::create_identity(
+        backend::models::NewUserAuthIdentity {
+            user_uuid,
+            provider_type: "microsoft".to_string(),
+            external_id,
+            email: None,
+            metadata: None,
+            password_hash: None,
+            workspace_id: Some(BOOTSTRAP_WORKSPACE_ID),
+        },
+        conn,
+    )?;
+    Ok(())
 }
 
 fn hash(mut x: u64) -> u64 {
